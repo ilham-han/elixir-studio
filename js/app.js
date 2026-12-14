@@ -261,11 +261,12 @@
     var S = state.settings;
     var id = S.promptLang === "id";
     var L = id
-      ? { style: "GAYA", format: "FORMAT", loc: "LOKASI", chars: "TOKOH", face: "wajah", outfit: "pakaian", product: "PRODUK", action: "AKSI", camera: "KAMERA", audio: "AUDIO", avoid: "HINDARI", sec: "detik, satu shot tanpa potongan", still: "gambar diam, satu frame sinematik", ref: "REFERENSI", refText: "pakai gambar scene shot ini sebagai frame awal; pertahankan wajah, baju, lokasi dan botol persis sama.", framing: "KOMPOSISI", missing: "[belum diisi]", minorChar: "digambar sebagai ilustrasi buku cerita", audioMinor: "hanya narasi voice-over; tokoh tidak berbicara.", bottle: "botol parfum", years: "tahun" }
-      : { style: "STYLE", format: "FORMAT", loc: "LOCATION", chars: "CHARACTERS", face: "face", outfit: "outfit", product: "PRODUCT", action: "ACTION", camera: "CAMERA", audio: "AUDIO", avoid: "AVOID", sec: "seconds, one continuous shot", still: "still image, one cinematic frame", ref: "REFERENCE", refText: "use this shot's scene image as the starting frame; keep face, outfit, location and bottle exactly the same.", framing: "FRAMING", missing: "[not filled in]", minorChar: "depicted as a storybook illustration", audioMinor: "voice-over narration only; characters do not speak.", bottle: "perfume bottle", years: "years old" };
+      ? { style: "GAYA", format: "FORMAT", loc: "LOKASI", chars: "TOKOH", face: "wajah", outfit: "pakaian", product: "PRODUK", action: "AKSI", camera: "KAMERA", audio: "AUDIO", avoid: "HINDARI", sec: "detik, satu shot tanpa potongan", still: "gambar diam, satu frame sinematik", keyMoment: "TEMPO: aksi utama selesai dalam", keyMomentEnd: "detik pertama.", ref: "REFERENSI", refText: "pakai gambar scene shot ini sebagai frame awal; pertahankan wajah, baju, lokasi dan botol persis sama.", framing: "KOMPOSISI", missing: "[belum diisi]", minorChar: "digambar sebagai ilustrasi buku cerita", audioMinor: "hanya narasi voice-over; tokoh tidak berbicara.", bottle: "botol parfum", years: "tahun" }
+      : { style: "STYLE", format: "FORMAT", loc: "LOCATION", chars: "CHARACTERS", face: "face", outfit: "outfit", product: "PRODUCT", action: "ACTION", camera: "CAMERA", audio: "AUDIO", avoid: "AVOID", sec: "seconds, one continuous shot", still: "still image, one cinematic frame", keyMoment: "PACING: main action completes within the first", keyMomentEnd: "seconds.", ref: "REFERENCE", refText: "use this shot's scene image as the starting frame; keep face, outfit, location and bottle exactly the same.", framing: "FRAMING", missing: "[not filled in]", minorChar: "depicted as a storybook illustration", audioMinor: "voice-over narration only; characters do not speak.", bottle: "perfume bottle", years: "years old" };
     var lines = [];
     lines.push(L.style + ": " + (sh.minor ? S.storybookStyle : S.style));
-    lines.push(L.format + ": " + S.aspect + ", " + (img ? L.still : sh.duration + " " + L.sec) + ".");
+    lines.push(L.format + ": " + S.aspect + ", " + (img ? L.still : MAX_CLIP_SEC + " " + L.sec) + ".");
+    if (!img && sh.duration < MAX_CLIP_SEC) lines.push(L.keyMoment + " " + sh.duration + " " + L.keyMomentEnd);
     if (!img) lines.push(L.ref + ": " + L.refText);
     var loc = byId(state.locations, sh.locationId);
     if (loc) lines.push(L.loc + ": " + loc.name + " — " + (loc.desc || L.missing));
@@ -335,6 +336,59 @@
       });
     }
     return o.join("\n");
+  }
+
+  // Membaca naskah GPT per scene menjadi shot. Toleran terhadap markdown (**, #) dan variasi judul.
+  function parseGptScript(text, ep) {
+    var HEAD = /^\s*[#*_>\-\s]*(scene|adegan|shot|babak)\s*(\d+)\s*[*_]*\s*[:.)\-–—]?\s*[*_]*\s*(.*)$/i;
+    var KEY = /^\s*[*_\-\s]*(narasi|vo|voice[- ]?over|kamera|camera|durasi|duration|lokasi|location|caption|teks layar|dialog)\s*[*_]*\s*[:：]\s*(.*)$/i;
+    var blocks = [], cur = null;
+    (text || "").split(/\r?\n/).forEach(function (line) {
+      var h = line.match(HEAD);
+      if (h) { cur = { title: h[3].replace(/[*_]+/g, "").trim(), body: [], vo: [], camera: "", duration: null, location: "" }; blocks.push(cur); return; }
+      if (!cur) return;
+      var k = line.match(KEY);
+      if (k) {
+        var key = k[1].toLowerCase(), val = k[2].replace(/[*_]+/g, "").trim();
+        if (/narasi|vo|voice|caption|teks|dialog/.test(key)) cur.vo.push(val);
+        else if (/kamera|camera/.test(key)) cur.camera = val;
+        else if (/durasi|duration/.test(key)) { var d = parseInt(val, 10); if (!isNaN(d)) cur.duration = d; }
+        else cur.location = val;
+        return;
+      }
+      var t = line.replace(/^[\s*_#>\-]+/, "").replace(/[*_]+/g, "").trim();
+      if (t) cur.body.push(t);
+    });
+    if (!blocks.length) return { error: "Tidak ada judul scene yang dikenali. Pastikan tiap scene diawali \"Scene 1\", \"Adegan 1\" atau \"Shot 1\"." };
+
+    var brand = (state.settings.brand || "").toLowerCase().split(" ")[0];
+    var n = blocks.length;
+    var shots = blocks.map(function (b, i) {
+      var action = [b.title].concat(b.body).filter(Boolean).join(" ");
+      var low = action.toLowerCase();
+      var phase = i === 0 ? "hook" : i === n - 1 ? "closing" : (/parfum|perfume|semprot|elixir/.test(low) || (brand && low.indexOf(brand) >= 0)) ? "elixir" : "story";
+      var loc = b.location && state.locations.filter(function (l) { return l.name && (l.name.toLowerCase().indexOf(b.location.toLowerCase()) >= 0 || b.location.toLowerCase().indexOf(l.name.toLowerCase()) >= 0); })[0];
+      var cast = state.characters.filter(function (c) { return c.name && low.indexOf(c.name.toLowerCase()) >= 0; }).map(function (c) { return c.id; });
+      if (!cast.length) cast = ep.castIds.slice();
+      var minor = cast.some(function (cid) { return isMinorChar(byId(state.characters, cid)); }) || detectMinorText(action).length > 0;
+      return {
+        id: uid("shot"), phase: phase, duration: b.duration, action: action || "[kosong]",
+        camera: b.camera || (state.settings.promptLang === "id" ? CAMERAS_ID : CAMERAS)[phase][0],
+        castIds: cast, locationId: loc ? loc.id : (ep.locationId || ""), text: b.vo.join(" "),
+        minor: minor, imageDone: false, videoDone: false
+      };
+    });
+    // Detik yang belum ditulis dibagi dari sisa 60 detik; hook memakai pengaturan episode.
+    if (shots[0].duration == null) shots[0].duration = ep.hookSec;
+    var fixed = shots.filter(function (s) { return s.duration != null; });
+    var used = fixed.reduce(function (a, s) { return a + s.duration; }, 0);
+    var free = shots.filter(function (s) { return s.duration == null; });
+    if (free.length) {
+      var parts = splitSeconds(Math.max(free.length, TOTAL_SEC - used), free.length);
+      free.forEach(function (s, i) { s.duration = parts[i]; });
+    }
+    shots.forEach(function (s) { s.duration = clampInt(s.duration, 1, MAX_CLIP_SEC, MAX_CLIP_SEC); });
+    return { shots: shots };
   }
 
   function shotGaps(sh) {
@@ -524,6 +578,12 @@
         '<div class="row"><button class="btn primary" data-action="build-shots" data-id="' + esc(ep.id) + '">✦ Susun ' + ep.shotCount + " shot</button>" +
         (ep.shots.length ? '<button class="btn" data-action="copy-all" data-mode="image" data-id="' + esc(ep.id) + '">Salin semua prompt gambar</button><button class="btn" data-action="copy-all" data-mode="video" data-id="' + esc(ep.id) + '">Salin semua prompt Flow</button><button class="btn" data-action="copy-vo" data-id="' + esc(ep.id) + '">Salin naskah VO (Clipchamp)</button>' : "") +
         '<button class="btn" data-action="copy-brief" data-id="' + esc(ep.id) + '">Salin brief untuk GPT</button>' +
+        '<button class="btn" data-action="toggle-paste" data-id="' + esc(ep.id) + '">Tempel naskah GPT</button>' +
+        "</div>" +
+        '<div id="pasteBox" class="card inset stack" hidden><label for="gptScript">Naskah per scene dari GPT</label>' +
+        '<textarea id="gptScript" rows="8" placeholder="Scene 1: ...&#10;Narasi: ...&#10;&#10;Scene 2: ..."></textarea>' +
+        '<p class="hint">Dikenali: judul blok "Scene / Adegan / Shot / Babak + nomor". Baris "Narasi:/VO:" masuk teks VO, "Kamera:/Camera:" ke kamera, "Durasi:" ke detik, "Lokasi:" dicocokkan ke nama lokasi. Scene pertama jadi Hook, terakhir jadi Penutup, scene yang menyebut parfum/' + esc(state.settings.brand) + " jadi Momen Elixir.</p>" +
+        '<div class="row"><button class="btn primary" data-action="parse-gpt" data-id="' + esc(ep.id) + '">Pratinjau &amp; pakai</button></div><div id="parseResult"></div>' +
         "</div></div>";
 
       h += '<div class="card" id="shotsArea">' + renderShots(ep) + "</div>";
@@ -563,18 +623,18 @@
     if (!ep.shots.length) return '<p class="empty">Isi template lalu tekan <b>Susun shot</b>.</p>';
     var starts = shotStarts(ep);
     var h = '<div id="timelineBox">' + renderTimeline(ep) + "</div>";
-    h += '<p class="hint">Alur: salin prompt gambar → buat gambar scene di GPT → di Flow pakai gambar itu + prompt Flow → VO di Clipchamp. Durasi per shot maks. ' + MAX_CLIP_SEC + " detik (panjang klip Flow/Veo yang umum). Deskripsi tokoh dan lokasi ditempel otomatis dari tab Tokoh &amp; Lokasi.</p>";
+    h += '<p class="hint">Alur: salin prompt gambar → buat gambar scene di GPT → di Flow pakai gambar itu + prompt Flow → VO di Clipchamp. Klip Flow selalu ' + MAX_CLIP_SEC + " detik; angka per shot = bagian yang dipakai saat edit agar total pas 60 detik. Deskripsi tokoh dan lokasi ditempel otomatis dari tab Tokoh &amp; Lokasi.</p>";
     ep.shots.forEach(function (sh, i) {
       var gaps = shotGaps(sh);
       h += '<article class="card inset shot phase-' + sh.phase + '" data-shot="' + esc(sh.id) + '">' +
-        '<div class="shot-head"><div><span class="shot-title">Shot ' + (i + 1) + '</span> <span class="muted small" data-time="' + esc(sh.id) + '">' + fmtTime(starts[i]) + "–" + fmtTime(starts[i] + sh.duration) + " · " + sh.duration + " dtk</span><br>" +
+        '<div class="shot-head"><div><span class="shot-title">Shot ' + (i + 1) + '</span> <span class="muted small" data-time="' + esc(sh.id) + '">' + fmtTime(starts[i]) + "–" + fmtTime(starts[i] + sh.duration) + " · pakai " + sh.duration + " dari " + MAX_CLIP_SEC + " dtk</span><br>" +
         '<span class="badge neutral">' + PHASES[sh.phase].label + "</span> " +
         '<span data-flags="' + esc(sh.id) + '">' + shotFlags(sh, gaps) + "</span></div>" +
         '<div class="row"><button class="btn small" data-action="copy-shot" data-mode="image" data-ep="' + esc(ep.id) + '" data-id="' + esc(sh.id) + '">Salin prompt gambar</button><button class="btn small primary" data-action="copy-shot" data-mode="video" data-ep="' + esc(ep.id) + '" data-id="' + esc(sh.id) + '">Salin prompt Flow</button></div></div>' +
         '<div class="grid two">' +
           field("shot", sh.id, "action", "Aksi", sh.action, { textarea: true }) +
           '<div>' + field("shot", sh.id, "camera", "Kamera", sh.camera) +
-            field("shot", sh.id, "duration", "Durasi (detik, 1–" + MAX_CLIP_SEC + ")", sh.duration, { type: "number", min: 1, max: MAX_CLIP_SEC }) + "</div>" +
+            field("shot", sh.id, "duration", "Detik yang dipakai saat edit (1–" + MAX_CLIP_SEC + ")", sh.duration, { type: "number", min: 1, max: MAX_CLIP_SEC }) + "</div>" +
         "</div>" +
         selectField("shot", sh.id, "locationId", "Lokasi", optionList(state.locations, sh.locationId, "— tanpa lokasi —")) +
         '<div class="field"><label>Tokoh di shot ini</label>' + castChips("shot", sh.id, sh.castIds) + "</div>" +
@@ -604,7 +664,7 @@
       var pi = main.querySelector('[data-prompt-image="' + cssEsc(sh.id) + '"]');
       if (pi) pi.textContent = buildPrompt(ep, sh, "image");
       var t = main.querySelector('[data-time="' + cssEsc(sh.id) + '"]');
-      if (t) t.textContent = fmtTime(starts[i]) + "–" + fmtTime(starts[i] + sh.duration) + " · " + sh.duration + " dtk";
+      if (t) t.textContent = fmtTime(starts[i]) + "–" + fmtTime(starts[i] + sh.duration) + " · pakai " + sh.duration + " dari " + MAX_CLIP_SEC + " dtk";
       var f = main.querySelector('[data-flags="' + cssEsc(sh.id) + '"]');
       if (f) f.innerHTML = shotFlags(sh, shotGaps(sh));
     });
@@ -893,6 +953,21 @@
         copyText(ep.shots.map(function (s, i) { return "=== SHOT " + (i + 1) + " (" + s.duration + "s) ===\n" + buildPrompt(ep, s, b.dataset.mode); }).join("\n\n"), b); break;
       case "copy-vo": copyText(buildVoScript(getEp(id)), b); break;
       case "copy-brief": copyText(buildGptBrief(getEp(id)), b); break;
+      case "toggle-paste": { var pb = document.getElementById("pasteBox"); pb.hidden = !pb.hidden; if (!pb.hidden) document.getElementById("gptScript").focus(); break; }
+      case "parse-gpt": {
+        ep = getEp(id);
+        var res = parseGptScript(document.getElementById("gptScript").value, ep);
+        if (res.error) { document.getElementById("parseResult").innerHTML = '<div class="issue bad">' + esc(res.error) + "</div>"; return; }
+        var tot = res.shots.reduce(function (a, s) { return a + s.duration; }, 0);
+        var msg = res.shots.length + " scene terbaca, total " + tot + " detik." +
+          (res.shots.length < MIN_SHOTS || res.shots.length > MAX_SHOTS ? " Perhatian: di luar 8–12 shot." : "") +
+          (tot !== TOTAL_SEC ? " Perhatian: total bukan 60 detik, atur ulang detik per shot." : "") +
+          (ep.shots.length ? " " + ep.shots.length + " shot yang ada akan diganti." : "") + " Lanjut?";
+        if (!confirm(msg)) return;
+        ep.shots = res.shots; ep.shotCount = clampInt(res.shots.length, MIN_SHOTS, MAX_SHOTS, ep.shotCount);
+        save(); render(); toast(res.shots.length + " scene dimasukkan");
+        break;
+      }
       case "add-char":
         state.characters.push({ id: uid("char"), name: "Tokoh baru", role: "", age: "", variantId: "", color: "#b3a7c4", face: "", outfit: "", notes: "" });
         save(); render(); break;
@@ -982,7 +1057,7 @@
   });
 
   // Ekspor untuk pengujian.
-  window.ElixirStudio = { buildShots: buildShots, findBanned: findBanned, phasePlan: phasePlan, detectMinorText: detectMinorText, state: function () { return state; } };
+  window.ElixirStudio = { parseGptScript: parseGptScript, buildShots: buildShots, findBanned: findBanned, phasePlan: phasePlan, detectMinorText: detectMinorText, state: function () { return state; } };
 
   render();
 })();
