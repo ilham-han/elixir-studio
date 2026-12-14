@@ -1,0 +1,4 @@
+# Cadangan berisi story bible: jangan pernah di-commit ke repo publik.
+*.json
+!package.json
+.DS_Store
