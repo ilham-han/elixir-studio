@@ -75,11 +75,11 @@ window.ELIXIR_SAMPLE = (function () {
     version: 1,
     settings: {
       brand: "SEMILIR EDP",
-      promptLang: "en",
-      style: "Cinematic, photorealistic, soft dramatic lighting, shallow depth of field, elegant royal fantasy drama.",
-      aspect: "9:16 vertical",
-      negative: "No on-screen text, no subtitles, no watermark, no logos except the perfume bottle.",
-      storybookStyle: "Painterly children's storybook illustration, soft watercolor textures, gentle warm palette, not photorealistic. Narration only, no lip-sync, no dialogue.",
+      promptLang: "id",
+      style: "Sinematik, fotorealistis, pencahayaan dramatis yang lembut, depth of field tipis, drama fantasi kerajaan yang elegan.",
+      aspect: "vertikal 9:16",
+      negative: "Tanpa teks di layar, tanpa subtitle, tanpa watermark, tanpa logo selain botol parfum.",
+      storybookStyle: "Ilustrasi buku cerita anak bergaya lukisan, tekstur cat air lembut, palet hangat, tidak fotorealistis. Hanya narasi, tanpa gerak bibir, tanpa dialog.",
       bannedWords: ["sembuh", "obat", "depresi", "anti-sedih", "napas lega", "paru-paru", "sehat", "stamina"]
     },
     variants: variants,
