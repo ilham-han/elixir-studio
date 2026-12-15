@@ -68,6 +68,12 @@
     d.locations = d.locations || [];
     d.episodes = d.episodes || [];
     d.meta = d.meta || {};
+    [d.characters, d.locations, d.variants].forEach(function (list) {
+      list.forEach(function (o) {
+        o.assets = Array.isArray(o.assets) ? o.assets.filter(function (a) { return a && a.id; }) : [];
+        o.assets.forEach(function (a) { a.label = typeof a.label === "string" ? a.label : ""; a.primary = !!a.primary; });
+      });
+    });
     d.episodes.forEach(function (ep) {
       ep.castIds = ep.castIds || [];
       ep.shots = ep.shots || [];
@@ -96,6 +102,7 @@
     if (d.app && d.app !== "elixir-studio") return "File ini bukan cadangan Elixir Studio.";
     if (typeof d.version !== "number" || d.version > DATA_VERSION) return "Versi data tidak dikenal.";
     if (!Array.isArray(d.episodes) || !Array.isArray(d.characters)) return "Bagian episodes atau characters tidak ada.";
+    if (d.assetFiles != null && typeof d.assetFiles !== "object") return "Bagian assetFiles rusak.";
     return null;
   }
 
@@ -255,6 +262,66 @@
   }
   function totalDuration(ep) { return ep.shots.reduce(function (a, s) { return a + s.duration; }, 0); }
 
+  // ---------- Aset gambar ----------
+  var ASSET_LABELS = {
+    char: ["Wajah depan", "Wajah samping", "Badan penuh", "Baju / kostum", "Ekspresi", "Sheet karakter"],
+    loc: ["Wide / establishing", "Sudut lain", "Detail properti", "Siang", "Malam"],
+    variant: ["Botol depan", "Botol samping", "Botol di tangan", "Kemasan"]
+  };
+  var FLOW_MAX_REFS = 3;
+
+  function fmtBytes(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB"; }
+  function ownerList(type) { return type === "char" ? state.characters : type === "loc" ? state.locations : state.variants; }
+  function slug(t) {
+    return String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "aset";
+  }
+  function extOf(a) { return a.mime === "image/png" ? "png" : a.mime === "image/webp" ? "webp" : "jpg"; }
+  function assetFileName(owner, a) {
+    var idx = owner.assets.indexOf(a) + 1;
+    return slug(owner.name) + "-" + slug(a.label || "gambar") + (idx > 1 ? "-" + idx : "") + "." + extOf(a);
+  }
+  function primaryAsset(owner) {
+    if (!owner || !owner.assets || !owner.assets.length) return null;
+    return owner.assets.filter(function (a) { return a.primary; })[0] || owner.assets[0];
+  }
+  function findAsset(id) {
+    var types = ["char", "loc", "variant"];
+    for (var t = 0; t < types.length; t++) {
+      var list = ownerList(types[t]);
+      for (var i = 0; i < list.length; i++) {
+        var a = byId(list[i].assets || [], id);
+        if (a) return { type: types[t], owner: list[i], asset: a };
+      }
+    }
+    return null;
+  }
+  function allAssetIds() {
+    var ids = [];
+    ["char", "loc", "variant"].forEach(function (t) { ownerList(t).forEach(function (o) { (o.assets || []).forEach(function (a) { ids.push(a.id); }); }); });
+    return ids;
+  }
+  function shotUsesProduct(sh) {
+    var b = (state.settings.brand || "").toLowerCase();
+    return sh.phase === "elixir" || (b && (sh.action || "").toLowerCase().indexOf(b) >= 0);
+  }
+  // Aset utama yang dipakai sebuah shot, berurutan: tokoh, botol, lokasi.
+  function shotRefs(ep, sh) {
+    var refs = [], missing = [];
+    sh.castIds.forEach(function (cid) {
+      var c = byId(state.characters, cid); if (!c) return;
+      var a = primaryAsset(c);
+      if (a) refs.push({ owner: c, asset: a, what: c.name }); else missing.push(c.name);
+    });
+    if (shotUsesProduct(sh)) {
+      var lead = byId(state.characters, ep.leadId);
+      var v = lead && byId(state.variants, lead.variantId);
+      if (v) { var va = primaryAsset(v); if (va) refs.push({ owner: v, asset: va, what: "botol " + v.name }); else missing.push("botol " + v.name); }
+    }
+    var loc = byId(state.locations, sh.locationId);
+    if (loc) { var la = primaryAsset(loc); if (la) refs.push({ owner: loc, asset: la, what: loc.name }); else missing.push(loc.name); }
+    return { refs: refs, missing: missing };
+  }
+
   // mode "video" = prompt Google Flow, mode "image" = prompt gambar scene (untuk GPT).
   function buildPrompt(ep, sh, mode) {
     var img = mode === "image";
@@ -264,6 +331,14 @@
       ? { style: "GAYA", format: "FORMAT", loc: "LOKASI", chars: "TOKOH", face: "wajah", outfit: "pakaian", product: "PRODUK", action: "AKSI", camera: "KAMERA", audio: "AUDIO", avoid: "HINDARI", sec: "detik, satu shot tanpa potongan", still: "gambar diam, satu frame sinematik", keyMoment: "TEMPO: aksi utama selesai dalam", keyMomentEnd: "detik pertama.", ref: "REFERENSI", refText: "pakai gambar scene shot ini sebagai frame awal; pertahankan wajah, baju, lokasi dan botol persis sama.", framing: "KOMPOSISI", missing: "[belum diisi]", minorChar: "digambar sebagai ilustrasi buku cerita", audioMinor: "hanya narasi voice-over; tokoh tidak berbicara.", bottle: "botol parfum", years: "tahun" }
       : { style: "STYLE", format: "FORMAT", loc: "LOCATION", chars: "CHARACTERS", face: "face", outfit: "outfit", product: "PRODUCT", action: "ACTION", camera: "CAMERA", audio: "AUDIO", avoid: "AVOID", sec: "seconds, one continuous shot", still: "still image, one cinematic frame", keyMoment: "PACING: main action completes within the first", keyMomentEnd: "seconds.", ref: "REFERENCE", refText: "use this shot's scene image as the starting frame; keep face, outfit, location and bottle exactly the same.", framing: "FRAMING", missing: "[not filled in]", minorChar: "depicted as a storybook illustration", audioMinor: "voice-over narration only; characters do not speak.", bottle: "perfume bottle", years: "years old" };
     var lines = [];
+    if (img) {
+      var R = shotRefs(ep, sh).refs;
+      if (R.length) {
+        lines.push((id ? "GAMBAR REFERENSI (dilampirkan berurutan): " : "REFERENCE IMAGES (attached in order): ") +
+          R.map(function (r, i) { return (id ? "gambar " : "image ") + (i + 1) + " = " + r.what; }).join("; ") + ".");
+        lines.push(id ? "Samakan wajah, rambut, baju, botol dan tempat persis seperti gambar referensi. Deskripsi teks di bawah hanya pelengkap." : "Match face, hair, outfit, bottle and place exactly as in the reference images. The text below only supplements them.");
+      }
+    }
     lines.push(L.style + ": " + (sh.minor ? S.storybookStyle : S.style));
     lines.push(L.format + ": " + S.aspect + ", " + (img ? L.still : MAX_CLIP_SEC + " " + L.sec) + ".");
     if (!img && sh.duration < MAX_CLIP_SEC) lines.push(L.keyMoment + " " + sh.duration + " " + L.keyMomentEnd);
@@ -324,6 +399,11 @@
       var c = byId(state.characters, id); if (!c) return;
       o.push("- " + c.name + (c.role ? " (" + c.role + ")" : "") + (ageNum(c) !== null ? ", " + c.age + " tahun" : "") + ". Wajah: " + (c.face || "-") + ". Baju: " + (c.outfit || "-") + ".");
     });
+    var assetLines = [];
+    Object.keys(castIds).forEach(function (id) { var c = byId(state.characters, id); if (c && c.assets.length) assetLines.push("- " + c.name + ": " + c.assets.map(function (a) { return assetFileName(c, a); }).join(", ")); });
+    if (v && v.assets.length) assetLines.push("- Botol " + v.name + ": " + v.assets.map(function (a) { return assetFileName(v, a); }).join(", "));
+    Object.keys(locIds).forEach(function (id) { var l = byId(state.locations, id); if (l && l.assets.length) assetLines.push("- " + l.name + ": " + l.assets.map(function (a) { return assetFileName(l, a); }).join(", ")); });
+    if (assetLines.length) o.push("", "GAMBAR REFERENSI (saya lampirkan; jadikan acuan utama tampilan):", assetLines.join("\n"));
     o.push("", "LOKASI:");
     Object.keys(locIds).forEach(function (id) { var l = byId(state.locations, id); if (l) o.push("- " + l.name + ": " + (l.desc || "-")); });
     if (v) o.push("", "PRODUK: " + S.brand + " " + v.name + ". Botol: " + (v.bottle || "-"));
@@ -490,6 +570,8 @@
     else if (ui.tab === "checker") html = renderChecker();
     else html = renderData();
     main.innerHTML = html;
+    window.ElixirAssets.hydrate(main);
+    if (ui.tab === "data") fillStorageEstimate();
   }
 
   function charColor(id) { var c = byId(state.characters, id); return (c && c.color) || "#8e7cc3"; }
@@ -638,6 +720,7 @@
         "</div>" +
         selectField("shot", sh.id, "locationId", "Lokasi", optionList(state.locations, sh.locationId, "— tanpa lokasi —")) +
         '<div class="field"><label>Tokoh di shot ini</label>' + castChips("shot", sh.id, sh.castIds) + "</div>" +
+        '<div data-refs="' + esc(sh.id) + '">' + renderShotRefs(ep, sh) + "</div>" +
         field("shot", sh.id, "text", "Teks VO / teks layar shot ini (masuk naskah Clipchamp, diperiksa kata terlarang)", sh.text) +
         '<div class="field"><label class="check"><input type="checkbox" data-scope="shot" data-id="' + esc(sh.id) + '" data-field="minor"' + (sh.minor ? " checked" : "") + '> Ada tokoh di bawah 18 tahun: tampilkan sebagai ilustrasi buku cerita dengan narasi saja</label></div>' +
         '<div class="chips"><label class="chip-check"><input type="checkbox" data-scope="shot" data-id="' + esc(sh.id) + '" data-field="imageDone"' + (sh.imageDone ? " checked" : "") + '> Gambar scene jadi</label><label class="chip-check"><input type="checkbox" data-scope="shot" data-id="' + esc(sh.id) + '" data-field="videoDone"' + (sh.videoDone ? " checked" : "") + '> Video Flow jadi</label></div>' +
@@ -646,6 +729,22 @@
         "</article>";
     });
     return h;
+  }
+
+  function renderShotRefs(ep, sh) {
+    var r = shotRefs(ep, sh);
+    var h = '<div class="field"><label>Gambar referensi shot ini</label>';
+    if (r.refs.length) {
+      h += '<div class="ref-strip">' + r.refs.map(function (x, i) {
+        return '<figure class="ref"><img data-asset-thumb="' + esc(x.asset.id) + '" alt="' + esc(x.what) + '"><figcaption>' + (i + 1) + ". " + esc(x.what) + "</figcaption></figure>";
+      }).join("") + "</div>" +
+        '<div class="row"><button class="btn small" data-action="shot-zip" data-ep="' + esc(ep.id) + '" data-id="' + esc(sh.id) + '">⬇ Unduh gambar referensi (zip)</button></div>' +
+        '<p class="hint">GPT: lampirkan sesuai urutan nomor, lalu tempel prompt gambar. Flow: gambar scene hasil GPT jadi frame awal' +
+        (r.refs.length > FLOW_MAX_REFS ? '; kalau memakai Ingredients, Flow hanya menerima ' + FLOW_MAX_REFS + " gambar, jadi pilih " + FLOW_MAX_REFS + " yang terpenting." : ".") + "</p>";
+    }
+    if (r.missing.length) h += '<p class="hint">Belum ada gambar untuk: ' + esc(r.missing.join(", ")) + ". Unggah di tab Tokoh &amp; Lokasi.</p>";
+    if (!r.refs.length && !r.missing.length) h += '<p class="hint">Tidak ada tokoh, lokasi atau botol di shot ini.</p>';
+    return h + "</div>";
   }
 
   function shotFlags(sh, gaps) {
@@ -665,6 +764,8 @@
       if (pi) pi.textContent = buildPrompt(ep, sh, "image");
       var t = main.querySelector('[data-time="' + cssEsc(sh.id) + '"]');
       if (t) t.textContent = fmtTime(starts[i]) + "–" + fmtTime(starts[i] + sh.duration) + " · pakai " + sh.duration + " dari " + MAX_CLIP_SEC + " dtk";
+      var rf = main.querySelector('[data-refs="' + cssEsc(sh.id) + '"]');
+      if (rf) { rf.innerHTML = renderShotRefs(ep, sh); window.ElixirAssets.hydrate(rf); }
       var f = main.querySelector('[data-flags="' + cssEsc(sh.id) + '"]');
       if (f) f.innerHTML = shotFlags(sh, shotGaps(sh));
     });
@@ -674,8 +775,40 @@
   function cssEsc(s) { return window.CSS && CSS.escape ? CSS.escape(s) : String(s).replace(/"/g, '\\"'); }
 
   // ---------- Bible ----------
+  function renderAssetBlock(type, owner) {
+    var listId = "labels-" + type;
+    var h = '<div class="field"><label>Gambar aset</label>';
+    if (owner.assets.length) {
+      h += '<div class="asset-grid">' + owner.assets.map(function (a) {
+        var isMain = primaryAsset(owner) === a;
+        return '<div class="asset-tile' + (isMain ? " main" : "") + '">' +
+          '<button class="asset-img" data-action="asset-view" data-id="' + esc(a.id) + '" aria-label="Perbesar ' + esc(a.label || a.name) + '"><img data-asset-thumb="' + esc(a.id) + '" alt=""></button>' +
+          '<input type="text" list="' + listId + '" data-scope="asset" data-id="' + esc(a.id) + '" data-field="label" value="' + esc(a.label) + '" placeholder="Label" aria-label="Label gambar">' +
+          '<div class="asset-meta">' + a.w + "×" + a.h + " · " + fmtBytes(a.size) + "</div>" +
+          '<div class="asset-actions">' +
+            '<button class="btn small' + (isMain ? " primary" : "") + '" data-action="asset-primary" data-id="' + esc(a.id) + '" title="Gambar utama dipakai di setiap shot">' + (isMain ? "★ Utama" : "☆ Jadikan utama") + "</button>" +
+            '<button class="btn small" data-action="asset-copy" data-id="' + esc(a.id) + '" title="Salin gambar untuk ditempel ke GPT">Salin</button>' +
+            '<button class="btn small" data-action="asset-dl" data-id="' + esc(a.id) + '">Unduh</button>' +
+            '<button class="btn small danger" data-action="asset-del" data-id="' + esc(a.id) + '" aria-label="Hapus gambar">✕</button>' +
+          "</div></div>";
+      }).join("") + "</div>";
+    } else {
+      h += '<p class="hint">Belum ada gambar.</p>';
+    }
+    h += '<label class="btn small upload-btn">＋ Unggah gambar<input type="file" accept="image/jpeg,image/png,image/webp" multiple data-upload-type="' + type + '" data-upload-owner="' + esc(owner.id) + '"></label>';
+    return h + "</div>";
+  }
+
   function renderBible() {
-    var h = '<div class="notice">Repo aplikasi ini publik, tetapi isi di sini <b>hanya tersimpan di browser ini</b>. Cadangkan lewat tab Data → Ekspor JSON, dan jangan unggah file cadangan ke repo.</div>';
+    var h = '<div class="notice">Repo aplikasi ini publik, tetapi isi dan gambar di sini <b>hanya tersimpan di browser ini</b>. Cadangkan lewat tab Data → Ekspor JSON (gambar ikut), dan jangan unggah file cadangan ke repo.</div>';
+    h += Object.keys(ASSET_LABELS).map(function (t) {
+      return '<datalist id="labels-' + t + '">' + ASSET_LABELS[t].map(function (l) { return '<option value="' + esc(l) + '">'; }).join("") + "</datalist>";
+    }).join("");
+    h += '<div class="card stack" style="margin-top:14px"><h3>Tips gambar aset agar konsisten</h3><ul class="small muted tight">' +
+      "<li>Satu tokoh, latar polos, cahaya rata, wajah menghadap kamera untuk <b>Wajah depan</b>.</li>" +
+      "<li>Tandai satu gambar <b>★ Utama</b> per tokoh, lokasi dan botol: gambar itulah yang otomatis muncul di setiap shot.</li>" +
+      "<li>Pakai gambar yang sama terus. Mengganti gambar utama di tengah serial = wajah bisa berubah.</li>" +
+      "<li>Flow (Ingredients) menerima maksimal 3 gambar per klip; GPT bisa menerima lebih banyak.</li></ul></div>";
     h += '<div class="card stack" style="margin-top:14px"><div class="row between"><h2>Tokoh</h2><button class="btn small primary" data-action="add-char">+ Tokoh</button></div>' +
       '<p class="hint">Deskripsi wajah dan baju ditempel apa adanya ke setiap prompt. Tulis spesifik dan tetap (warna rambut, bentuk wajah, warna dan potongan baju) agar Flow konsisten.</p><div class="grid two">';
     state.characters.forEach(function (c) {
@@ -689,6 +822,7 @@
         field("char", c.id, "face", "Wajah (tetap)", c.face, { textarea: true, placeholder: "Contoh: oval face, warm olive skin, long straight black hair, brown almond eyes…" }) +
         field("char", c.id, "outfit", "Baju (tetap)", c.outfit, { textarea: true, placeholder: "Contoh: deep purple velvet gown with silver embroidery…" }) +
         field("char", c.id, "color", "Warna label", c.color || "#8e7cc3", { type: "color" }) +
+        renderAssetBlock("char", c) +
         "</div>";
     });
     h += "</div></div>";
@@ -698,6 +832,7 @@
       h += '<div class="card inset stack"><div class="row between"><h3>' + esc(l.name || "Tanpa nama") + '</h3><button class="btn small danger" data-action="del-loc" data-id="' + esc(l.id) + '">Hapus</button></div>' +
         field("loc", l.id, "name", "Nama lokasi", l.name) +
         field("loc", l.id, "desc", "Deskripsi tempat (tetap)", l.desc, { textarea: true, placeholder: "Arsitektur, warna dominan, cahaya, waktu (siang/malam), properti penting." }) +
+        renderAssetBlock("loc", l) +
         "</div>";
     });
     h += "</div></div>";
@@ -707,6 +842,7 @@
       h += '<div class="card inset stack"><div class="row between"><h3>' + esc(v.name || "Tanpa nama") + '</h3><button class="btn small danger" data-action="del-variant" data-id="' + esc(v.id) + '">Hapus</button></div>' +
         field("variant", v.id, "name", "Nama varian", v.name) +
         field("variant", v.id, "bottle", "Deskripsi botol (tetap)", v.bottle, { textarea: true, placeholder: "Bentuk, warna kaca, tutup, label. Dipakai di shot Momen Elixir." }) +
+        renderAssetBlock("variant", v) +
         "</div>";
     });
     h += "</div></div>";
@@ -801,6 +937,12 @@
   }
 
   // ---------- Data ----------
+  function estimateAssetBytes() {
+    var n = 0;
+    ["char", "loc", "variant"].forEach(function (t) { ownerList(t).forEach(function (o) { o.assets.forEach(function (a) { n += a.size || 0; }); }); });
+    return n;
+  }
+
   function renderData() {
     var size = 0; try { size = (localStorage.getItem(STORE_KEY) || "").length; } catch (e) {}
     var last = state.meta.lastExport ? new Date(state.meta.lastExport) : null;
@@ -809,7 +951,9 @@
     var h = '<div class="card stack"><h2>Cadangan &amp; pindah perangkat</h2>' +
       '<p>Data hanya ada di browser ini (' + (size / 1024).toFixed(1) + " KB). Menghapus data browser, mode penyamaran, atau ganti HP akan menghilangkannya.</p>" +
       '<p class="' + (stale ? "notice" : "muted small") + '">Ekspor terakhir: ' + (last ? last.toLocaleString("id-ID") : "belum pernah") + (stale ? ". Sebaiknya ekspor sekarang." : "") + "</p>" +
+      '<label class="check"><input type="checkbox" id="exportAssets"' + (ui.exportAssets !== false ? " checked" : "") + "> Sertakan gambar aset (" + allAssetIds().length + " gambar · ±" + (estimateAssetBytes() * 1.37 / 1048576).toFixed(1) + " MB)</label>" +
       '<div class="row"><button class="btn primary" data-action="export">⬇ Ekspor JSON</button><button class="btn" data-action="import">⬆ Impor JSON</button></div>' +
+      '<p class="hint" id="storageEst"></p>' +
       '<p class="hint">Impor akan <b>mengganti</b> semua data di perangkat ini. File cadangan berisi story bible: simpan di tempat pribadi, jangan di repo publik.</p></div>';
 
     h += '<div class="card stack"><h2>Pengaturan prompt</h2>' +
@@ -842,6 +986,7 @@
     if (scope === "loc") return byId(state.locations, id);
     if (scope === "variant") return byId(state.variants, id);
     if (scope === "settings") return state.settings;
+    if (scope === "asset") { var f = findAsset(id); return f ? f.asset : null; }
     if (scope === "shot") {
       for (var i = 0; i < state.episodes.length; i++) {
         var s = byId(state.episodes[i].shots, id);
@@ -899,6 +1044,8 @@
     onFieldChange(e);
   });
   main.addEventListener("change", function (e) {
+    if (e.target.matches("input[type=file][data-upload-owner]")) { handleUpload(e.target); return; }
+    if (e.target.id === "exportAssets") { ui.exportAssets = e.target.checked; return; }
     if (e.target.matches("select, input[type=checkbox], input[type=number], input[type=color]")) onFieldChange(e);
     else if (e.target.dataset.scope === "ep" && e.target.dataset.field === "title") render();
   });
@@ -969,10 +1116,11 @@
         break;
       }
       case "add-char":
-        state.characters.push({ id: uid("char"), name: "Tokoh baru", role: "", age: "", variantId: "", color: "#b3a7c4", face: "", outfit: "", notes: "" });
+        state.characters.push({ id: uid("char"), name: "Tokoh baru", role: "", age: "", variantId: "", color: "#b3a7c4", face: "", outfit: "", notes: "", assets: [] });
         save(); render(); break;
       case "del-char":
-        if (!confirm("Hapus tokoh ini? Tokoh juga dicabut dari semua episode dan shot.")) return;
+        if (!confirm("Hapus tokoh ini beserta gambar asetnya? Tokoh juga dicabut dari semua episode dan shot.")) return;
+        deleteOwnerAssets(byId(state.characters, id));
         state.characters = state.characters.filter(function (x) { return x.id !== id; });
         state.episodes.forEach(function (x) {
           x.castIds = x.castIds.filter(function (c) { return c !== id; });
@@ -981,9 +1129,10 @@
         });
         save(); render(); break;
       case "add-loc":
-        state.locations.push({ id: uid("loc"), name: "Lokasi baru", desc: "" }); save(); render(); break;
+        state.locations.push({ id: uid("loc"), name: "Lokasi baru", desc: "", assets: [] }); save(); render(); break;
       case "del-loc":
-        if (!confirm("Hapus lokasi ini?")) return;
+        if (!confirm("Hapus lokasi ini beserta gambar asetnya?")) return;
+        deleteOwnerAssets(byId(state.locations, id));
         state.locations = state.locations.filter(function (x) { return x.id !== id; });
         state.episodes.forEach(function (x) {
           if (x.locationId === id) x.locationId = "";
@@ -991,9 +1140,10 @@
         });
         save(); render(); break;
       case "add-variant":
-        state.variants.push({ id: uid("var"), name: "Varian baru", bottle: "" }); save(); render(); break;
+        state.variants.push({ id: uid("var"), name: "Varian baru", bottle: "", assets: [] }); save(); render(); break;
       case "del-variant":
-        if (!confirm("Hapus varian ini?")) return;
+        if (!confirm("Hapus varian ini beserta gambar asetnya?")) return;
+        deleteOwnerAssets(byId(state.variants, id));
         state.variants = state.variants.filter(function (x) { return x.id !== id; });
         state.characters.forEach(function (c) { if (c.variantId === id) c.variantId = ""; });
         save(); render(); break;
@@ -1012,24 +1162,115 @@
         if (!confirm("Semua data di perangkat ini akan diganti data contoh. Sudah ekspor cadangan?")) return;
         state = normalize(clone(window.ELIXIR_SAMPLE));
         ui.epId = state.episodes[0].id; ui.checkerEpId = "all";
+        window.ElixirAssets.clearAll().catch(function () {});
         save(); render(); toast("Data direset"); break;
+      case "asset-primary": {
+        var fa = findAsset(id); if (!fa) return;
+        fa.owner.assets.forEach(function (a) { a.primary = a.id === id; });
+        save(); render(); break;
+      }
+      case "asset-del": {
+        var fd = findAsset(id); if (!fd) return;
+        if (!confirm("Hapus gambar \"" + (fd.asset.label || fd.asset.name) + "\" dari " + fd.owner.name + "?")) return;
+        fd.owner.assets = fd.owner.assets.filter(function (a) { return a.id !== id; });
+        window.ElixirAssets.del(id).catch(function () {});
+        save(); render(); break;
+      }
+      case "asset-copy":
+        window.ElixirAssets.copyImage(id).then(function () { toast("Gambar tersalin. Tempel (Ctrl+V) di GPT."); }, function (err) { toast(err.message || "Gagal menyalin gambar"); });
+        break;
+      case "asset-dl": {
+        var fl = findAsset(id); if (!fl) return;
+        window.ElixirAssets.downloadOne(id, assetFileName(fl.owner, fl.asset)).catch(function (err) { toast(err.message); });
+        break;
+      }
+      case "asset-view": showLightbox(id); break;
+      case "shot-zip": {
+        ep = getEp(b.dataset.ep);
+        var shz = byId(ep.shots, id), idx = ep.shots.indexOf(shz) + 1;
+        var items = shotRefs(ep, shz).refs.map(function (r, i) { return { id: r.asset.id, filename: String(i + 1).padStart(2, "0") + "-" + assetFileName(r.owner, r.asset) }; });
+        window.ElixirAssets.downloadZip(items, slug(ep.title) + "-shot-" + idx + "-referensi.zip")
+          .then(function (res) { toast(res.count + " gambar diunduh" + (res.missing.length ? ", " + res.missing.length + " hilang" : "")); }, function (err) { toast(err.message); });
+        break;
+      }
     }
   });
 
+  function deleteOwnerAssets(owner) {
+    if (!owner || !owner.assets) return;
+    owner.assets.forEach(function (a) { window.ElixirAssets.del(a.id).catch(function () {}); });
+  }
+
+  var uploading = false;
+  function handleUpload(input) {
+    var type = input.dataset.uploadType, owner = byId(ownerList(type), input.dataset.uploadOwner);
+    var files = Array.prototype.slice.call(input.files || []);
+    input.value = "";
+    if (!owner || !files.length || uploading) return;
+    uploading = true;
+    toast("Menyimpan " + files.length + " gambar…");
+    var errors = [], added = 0;
+    files.reduce(function (p, file) {
+      return p.then(function () {
+        return window.ElixirAssets.addFile(file).then(function (meta) {
+          var used = owner.assets.map(function (a) { return a.label; });
+          meta.label = ASSET_LABELS[type].filter(function (l) { return used.indexOf(l) < 0; })[0] || "";
+          meta.primary = !owner.assets.length;
+          owner.assets.push(meta); added++;
+        }, function (err) { errors.push(err.message || String(err)); });
+      });
+    }, Promise.resolve()).then(function () {
+      uploading = false;
+      if (added) { save(); window.ElixirAssets.persist(); }
+      render();
+      if (errors.length) alert("Sebagian gambar gagal disimpan:\n" + errors.join("\n"));
+      else toast(added + " gambar tersimpan di browser");
+    });
+  }
+
+  function showLightbox(id) {
+    var f = findAsset(id); if (!f) return;
+    var box = document.createElement("div");
+    box.className = "lightbox"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", f.asset.label || f.asset.name);
+    box.innerHTML = '<figure><img alt=""><figcaption>' + esc(f.owner.name + " · " + (f.asset.label || f.asset.name)) + '</figcaption></figure><button class="btn" aria-label="Tutup">Tutup</button>';
+    function close() { box.remove(); document.removeEventListener("keydown", onKey); }
+    function onKey(e) { if (e.key === "Escape") close(); }
+    box.addEventListener("click", function (e) { if (e.target === box || e.target.closest("button")) close(); });
+    document.addEventListener("keydown", onKey);
+    document.body.appendChild(box);
+    window.ElixirAssets.urls(id).then(function (u) { if (u) box.querySelector("img").src = u.full; });
+    box.querySelector("button").focus();
+  }
+
+  function fillStorageEstimate() {
+    window.ElixirAssets.estimate().then(function (est) {
+      var el = document.getElementById("storageEst");
+      if (!el || !est) return;
+      el.textContent = "Penyimpanan browser terpakai " + (est.usage / 1048576).toFixed(1) + " MB dari kuota ±" + (est.quota / 1048576 / 1024).toFixed(1) + " GB.";
+    });
+  }
+
   function exportJSON() {
-    state.meta.lastExport = new Date().toISOString();
-    save();
-    var payload = Object.assign({ app: "elixir-studio", exportedAt: state.meta.lastExport }, state);
-    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    var a = document.createElement("a");
-    var d = new Date();
-    var stamp = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-    a.href = URL.createObjectURL(blob);
-    a.download = "elixir-studio-" + stamp + ".json";
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
-    toast("File cadangan diunduh");
-    if (ui.tab === "data") render();
+    var withImages = ui.exportAssets !== false;
+    var ids = allAssetIds();
+    if (withImages && ids.length) toast("Menyiapkan " + ids.length + " gambar…");
+    var p = withImages && ids.length ? window.ElixirAssets.exportData(ids) : Promise.resolve({ data: null, missing: [] });
+    p.then(function (res) {
+      state.meta.lastExport = new Date().toISOString();
+      save();
+      var payload = Object.assign({ app: "elixir-studio", exportedAt: state.meta.lastExport }, state);
+      if (res.data) payload.assetFiles = res.data;
+      var blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+      var d = new Date();
+      var stamp = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "elixir-studio-" + stamp + (res.data ? "-dengan-gambar" : "") + ".json";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+      toast("File cadangan diunduh (" + (blob.size / 1048576).toFixed(1) + " MB)" + (res.missing.length ? ". " + res.missing.length + " gambar tidak ditemukan di browser ini." : ""));
+      if (ui.tab === "data") render();
+    }, function (err) { alert("Ekspor gagal: " + (err.message || err)); });
   }
 
   document.getElementById("importFile").addEventListener("change", function (e) {
@@ -1042,11 +1283,17 @@
       try { data = JSON.parse(reader.result); } catch (err) { alert("File bukan JSON yang valid."); return; }
       var err2 = validate(data);
       if (err2) { alert("Impor dibatalkan: " + err2); return; }
-      if (!confirm("Impor " + data.episodes.length + " episode dan " + data.characters.length + " tokoh? Data di perangkat ini akan diganti.")) return;
-      delete data.app; delete data.exportedAt;
-      state = normalize(data);
-      ui.epId = state.episodes[0] ? state.episodes[0].id : null; ui.checkerEpId = "all";
-      save(); render(); toast("Impor berhasil");
+      var nImg = data.assetFiles ? Object.keys(data.assetFiles).length : 0;
+      if (!confirm("Impor " + data.episodes.length + " episode, " + data.characters.length + " tokoh" + (nImg ? " dan " + nImg + " gambar" : "") + "? Data di perangkat ini akan diganti.")) return;
+      var files = data.assetFiles;
+      delete data.app; delete data.exportedAt; delete data.assetFiles;
+      var step = files ? window.ElixirAssets.clearAll().then(function () { toast("Mengimpor " + nImg + " gambar…"); return window.ElixirAssets.importData(files); }) : Promise.resolve(0);
+      step.then(function () {
+        state = normalize(data);
+        ui.epId = state.episodes[0] ? state.episodes[0].id : null; ui.checkerEpId = "all";
+        save(); render(); toast("Impor berhasil" + (nImg ? " · " + nImg + " gambar" : ""));
+        if (nImg) window.ElixirAssets.persist();
+      }, function (err) { alert("Impor gambar gagal: " + (err.message || err) + ". Data belum diganti."); });
     };
     reader.onerror = function () { alert("Gagal membaca file."); };
     reader.readAsText(file);
@@ -1057,7 +1304,7 @@
   });
 
   // Ekspor untuk pengujian.
-  window.ElixirStudio = { parseGptScript: parseGptScript, buildShots: buildShots, findBanned: findBanned, phasePlan: phasePlan, detectMinorText: detectMinorText, state: function () { return state; } };
+  window.ElixirStudio = { shotRefs: shotRefs, assetFileName: assetFileName, buildPrompt: buildPrompt, parseGptScript: parseGptScript, buildShots: buildShots, findBanned: findBanned, phasePlan: phasePlan, detectMinorText: detectMinorText, state: function () { return state; } };
 
   render();
 })();

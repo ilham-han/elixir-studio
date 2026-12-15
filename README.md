@@ -8,6 +8,7 @@ Situs statis: tanpa server dan tanpa AI. Semua data tersimpan di browser (localS
 - **Pemeriksa naskah**: menandai kata terlarang di narasi, caption dan teks layar (daftar bisa diedit, termasuk bentuk berimbuhan seperti "menyembuhkan"). Menandai shot dengan tokoh di bawah 18 tahun agar dibuat sebagai ilustrasi buku cerita dengan narasi saja.
 - **Sesuai alur kerja**: per shot ada *prompt gambar scene* (untuk GPT) dan *prompt Flow* (pakai gambar scene sebagai frame awal), status "gambar jadi / video jadi", tombol **Salin naskah VO** untuk text-to-speech Clipchamp, dan **Salin brief untuk GPT** berisi tokoh, lokasi, botol, aturan kata terlarang dan shot list.
 - **Tempel naskah GPT**: naskah per scene ("Scene 1:", "Adegan 2", dll.) langsung jadi shot, dengan baris Narasi/VO, Kamera, Durasi dan Lokasi dikenali.
+- **Gambar aset**: unggah gambar referensi per tokoh, lokasi dan botol (JPG/PNG/WebP, maks. 15 MB, disimpan utuh di IndexedDB browser). Satu gambar ★ Utama per aset otomatis muncul di setiap shot, bernomor sesuai urutan di prompt gambar, dan bisa diunduh sebagai zip atau disalin langsung ke GPT. Ekspor JSON bisa menyertakan gambar.
 - **Pembagian waktu**: hook 6–8 detik selalu di awal; durasi dan posisi Momen Elixir (setelah atau di tengah cerita) serta durasi penutup bisa diatur.
 - **Checklist audit sebelum rilis** per episode.
 - **Ekspor/impor JSON** untuk cadangan dan pindah perangkat.
